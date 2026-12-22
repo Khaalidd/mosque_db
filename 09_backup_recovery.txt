@@ -1,0 +1,135 @@
+=======================================================================
+09_backup_recovery.txt                 BACKUP AND RECOVERY
+Copy the commands from here. Each part says where to type them:
+  CMD   = Windows Command Prompt, opened with "Run as administrator"
+  SQL>  = SQL*Plus            RMAN> = Oracle Recovery Manager
+In Docker, open the same prompt with:  docker exec -it oracle bash
+
+CONCEPTS (Database Recovery lecture): human error, system failure,
+media failure, transaction log, UNDO, REDO, full, differential and
+incremental backups.
+=======================================================================
+
+
+-----------------------------------------------------------------------
+PART A: HUMAN ERROR.  Back up the project, lose a table, restore it.
+Easiest demo, about 2 minutes.
+-----------------------------------------------------------------------
+
+A1. CMD: back up the whole MOSQUE_ADMIN project into one file
+    (one line)
+
+expdp mosque_admin/Mosque123@localhost:1521/FREEPDB1 schemas=mosque_admin directory=DATA_PUMP_DIR dumpfile=mosque_full.dmp logfile=mosque_full.log reuse_dumpfiles=yes
+
+    Expected at the end:  ... successfully completed
+
+A2. SQL Developer, as MOSQUE_ADMIN: the accident
+
+DROP TABLE events;
+SELECT COUNT(*) FROM events;
+
+    Expected: ORA-00942, the table does not exist
+
+A3. CMD: restore only the lost table from the backup file (one line)
+
+impdp mosque_admin/Mosque123@localhost:1521/FREEPDB1 tables=events directory=DATA_PUMP_DIR dumpfile=mosque_full.dmp
+
+A4. SQL Developer: the events are back
+
+SELECT COUNT(*) FROM events;
+
+
+-----------------------------------------------------------------------
+PART B: SYSTEM FAILURE.  UNDO and REDO after a "power cut".
+SHUTDOWN ABORT stops Oracle like a power cut. Save your work first and
+use this only on your own computer.
+-----------------------------------------------------------------------
+
+B1. CMD:
+
+sqlplus / as sysdba
+
+B2. SQL>  one committed row, then one row that is NOT committed
+
+ALTER SESSION SET CONTAINER = FREEPDB1;
+INSERT INTO mosque_admin.cities VALUES (50, 'Committed City', 'Test');
+COMMIT;
+INSERT INTO mosque_admin.cities VALUES (51, 'Uncommitted City', 'Test');
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+SHUTDOWN ABORT
+
+B3. SQL>  start again. Oracle reads its log and repairs the data.
+
+STARTUP
+ALTER PLUGGABLE DATABASE ALL OPEN;
+ALTER SESSION SET CONTAINER = FREEPDB1;
+SELECT city_id, city_name FROM mosque_admin.cities WHERE city_id >= 50;
+
+    Expected: only city 50.
+    City 50 was committed      -> it is kept   (REDO if needed)
+    City 51 was not committed  -> it is gone   (UNDO)
+    If "ALL OPEN" says a database is already open, that is fine.
+
+B4. SQL>  clean up
+
+DELETE FROM mosque_admin.cities WHERE city_id = 50;
+COMMIT;
+EXIT
+
+
+-----------------------------------------------------------------------
+PART C: MEDIA FAILURE.  Full, differential and incremental backup.
+RMAN copies the real database files. Needs several GB of free space.
+-----------------------------------------------------------------------
+
+C1. Do this ONE time only: tell Oracle to keep the old log files.
+    CMD:   sqlplus / as sysdba
+    SQL>
+
+SHUTDOWN IMMEDIATE
+STARTUP MOUNT
+ALTER DATABASE ARCHIVELOG;
+ALTER DATABASE OPEN;
+ALTER PLUGGABLE DATABASE ALL OPEN;
+SELECT log_mode FROM v$database;
+EXIT
+
+    Expected: ARCHIVELOG
+
+C2. CMD:   rman target /
+    RMAN>  the names in RMAN are different from the lecture, be careful:
+
+      Lecture name     RMAN command
+      Full             INCREMENTAL LEVEL 0
+      Differential     INCREMENTAL LEVEL 1 CUMULATIVE  (since last full)
+      Incremental      INCREMENTAL LEVEL 1             (since last backup)
+
+BACKUP INCREMENTAL LEVEL 0 DATABASE TAG 'FULL_SUN';
+BACKUP INCREMENTAL LEVEL 1 CUMULATIVE DATABASE TAG 'DIFF_MON';
+BACKUP INCREMENTAL LEVEL 1 DATABASE TAG 'INCR_TUE';
+LIST BACKUP SUMMARY;
+
+    Look at the sizes: LIST BACKUP; the full backup is much larger.
+
+C3. SQL Developer, as MOSQUE_ADMIN: add a row AFTER the backups
+
+INSERT INTO cities VALUES (60, 'After Backup City', 'Test');
+COMMIT;
+
+C4. Disconnect SQL Developer. RMAN>  restore the project database
+
+ALTER PLUGGABLE DATABASE freepdb1 CLOSE IMMEDIATE;
+RESTORE PLUGGABLE DATABASE freepdb1;
+RECOVER PLUGGABLE DATABASE freepdb1;
+ALTER PLUGGABLE DATABASE freepdb1 OPEN;
+EXIT
+
+    RESTORE copies the files back from the full backup.
+    RECOVER applies the later backups and then the log (REDO).
+
+C5. SQL Developer: city 60 is there, although it was added after the
+    last backup. The log saved it.
+
+SELECT * FROM cities WHERE city_id = 60;
+DELETE FROM cities WHERE city_id = 60;
+COMMIT;
