@@ -1,0 +1,14 @@
+BACKUP COMMANDS          Where: Command Prompt (black window)
+Copy one whole line, right-click in the black window to paste, press Enter.
+
+1) BEFORE the discussion: make the backup file
+
+expdp mosque_admin/Mosque123@localhost:1521/XE schemas=mosque_admin directory=DATA_PUMP_DIR dumpfile=mosque_full.dmp logfile=mosque_full.log reuse_dumpfiles=yes
+
+   The last line must say: successfully completed
+
+2) DURING the discussion, after BLOCK 9: bring the lost table back
+
+impdp mosque_admin/Mosque123@localhost:1521/XE tables=events directory=DATA_PUMP_DIR dumpfile=mosque_full.dmp
+
+   The last line must say: successfully completed
